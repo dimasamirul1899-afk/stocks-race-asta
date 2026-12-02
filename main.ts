@@ -4,8 +4,9 @@
 //   - entry T1 (60% of a 45%-of-equity target) when the 60-bar return first
 //     crosses +0.6% with price above its 34-bar EMA (a real move, not noise),
 //   - pyramid T2 (the rest of the target) when the 60-bar return crosses +1.0%,
-//   - exit half on a 0.6% trailing stop from the peak, the rest on a 1.2%
-//     trailing stop, or everything at +4% from the average entry cost,
+//   - exit a third on a 0.6% trailing stop from the peak, a third on a
+//     1.0% trailing stop, the rest on a 1.2% trailing stop, or everything
+//     at +4% from the average entry cost,
 //   - one ride per trend episode: no new entry until the 60-bar return has
 //     gone negative since the last exit; a position lives at most 600 bars.
 // QQQX/SPYX are left alone: their 1-minute moves are smaller than the ~35 bps
@@ -30,6 +31,8 @@ const PYR_NUM = 10n;
 const PYR_DEN = 1000n;
 /** First trailing stop: 6/1000 (0.6%) below the peak. */
 const TRAIL1_NUM = 6n;
+/** Middle trailing stop: 10/1000 (1.0%) below the peak. */
+const TRAILM_NUM = 10n;
 /** Second trailing stop: 12/1000 (1.2%) below the peak. */
 const TRAIL2_NUM = 12n;
 const TRAIL_DEN = 1000n;
@@ -56,14 +59,16 @@ interface SymState {
   armed: boolean;
   /** The pyramid tranche was already bought for this ride. */
   pyramided: boolean;
-  /** Half the position already left on the first trailing stop. */
-  halfOut: boolean;
+  /** A third of the position already left on the first trailing stop. */
+  out1: boolean;
+  /** A second third already left on the middle trailing stop. */
+  out2: boolean;
 }
 
 const states = new Map<string, SymState>();
 
 function freshState(): SymState {
-  return { closes: [], ema34: null, peak: 0n, age: 0, armed: true, pyramided: false, halfOut: false };
+  return { closes: [], ema34: null, peak: 0n, age: 0, armed: true, pyramided: false, out1: false, out2: false };
 }
 
 /** close[k] / close[k-60] - 1 compared against num/den, exactly (null when history is short). */
@@ -132,12 +137,17 @@ await runBars({
             exited = true;
           }
         }
-        if (!exited && !st.halfOut && close * TRAIL_DEN <= st.peak * (TRAIL_DEN - TRAIL1_NUM)) {
-          // First trailing stop: half the position out at -0.6% from the peak.
+        if (!exited && !st.out1 && close * TRAIL_DEN <= st.peak * (TRAIL_DEN - TRAIL1_NUM)) {
+          // First trailing stop: a third of the position out at -0.6% from the peak.
+          const third = held.qty / 3n;
+          orders.push({ side: 'sell', symbol, qty: third > 0n ? third : held.qty, max_slippage_bps: MAX_SLIPPAGE_BPS });
+          st.out1 = true;
+        } else if (!exited && st.out1 && !st.out2 && close * TRAIL_DEN <= st.peak * (TRAIL_DEN - TRAILM_NUM)) {
+          // Middle trailing stop: a third out at -1.0% from the peak.
           const half = held.qty / 2n;
           orders.push({ side: 'sell', symbol, qty: half > 0n ? half : held.qty, max_slippage_bps: MAX_SLIPPAGE_BPS });
-          st.halfOut = true;
-        } else if (!exited && st.halfOut && close * TRAIL_DEN <= st.peak * (TRAIL_DEN - TRAIL2_NUM)) {
+          st.out2 = true;
+        } else if (!exited && st.out2 && close * TRAIL_DEN <= st.peak * (TRAIL_DEN - TRAIL2_NUM)) {
           // Second trailing stop: the rest out at -1.2% from the peak.
           orders.push({ side: 'sell', symbol, qty: held.qty, max_slippage_bps: MAX_SLIPPAGE_BPS });
           exited = true;
@@ -148,7 +158,8 @@ await runBars({
         if (exited) {
           st.armed = false;
           st.pyramided = false;
-          st.halfOut = false;
+          st.out1 = false;
+          st.out2 = false;
           st.age = 0;
           continue;
         }
@@ -185,7 +196,8 @@ await runBars({
       st.peak = close;
       st.age = 0;
       st.pyramided = false;
-      st.halfOut = false;
+      st.out1 = false;
+      st.out2 = false;
     }
     return orders;
   },
